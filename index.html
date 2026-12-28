@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Xeneon Monitor</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0c0c0d; --surface: #161618; --surface2: #1f2023; --text: #f4f4f5;
+    --muted: #8c8d92; --dim: #5e5f64; --border: #ff5500; --brand: #47d16c;
+    --warnc: #e2b23e; --badc: #e95c5c; --blue: #3fa9ff;
+    --border-soft: rgba(255,85,0,.28);
+    --border-mid: rgba(255,85,0,.35);
+    --mono: ui-monospace, "Cascadia Mono", "Consolas", monospace;
+    --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; touch-action: pan-x pan-y; }
+  body { font-family: var(--font-sans); color: var(--text); font-size: 13px; -webkit-font-smoothing: antialiased; }
+
+  /* la barre du haut garde une hauteur fixe, tout le reste est attribue
+     aux tuiles : plus de bande morte en bas de l'ecran */
+  .app { display: grid; grid-template-rows: auto auto 1fr; height: 100vh;
+         padding: 0 0.5vw 0.9vh; gap: 0.9vh 0.5vw; }
+
+  .app { position: relative; }
+  .top { display: flex; align-items: center; gap: 14px; height: 5.2vh; min-height: 40px; }
+  .time { font-family: var(--mono); font-size: clamp(20px, 1.3vw, 34px); font-weight: 600; letter-spacing: -.5px; line-height: 1; }
+  .time span { font-size: .55em; color: var(--muted); }
+  .date { color: var(--muted); font-size: clamp(11.5px, .57vw, 15px); text-transform: capitalize; }
+  .vr { width: 1px; height: 60%; background: var(--border); }
+  .host { display: flex; align-items: baseline; gap: 8px; }
+  .host b { font-size: clamp(13px, .7vw, 18px); font-weight: 600; }
+  .host i { font-style: normal; color: var(--muted); font-size: clamp(10.5px, .51vw, 13.5px); font-family: var(--mono); }
+  .grow { flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 13px; border-radius: 999px;
+          border: 1px solid var(--border); background: var(--surface); font-family: var(--mono);
+          font-size: clamp(11.5px, .58vw, 15px); white-space: nowrap; }
+  .led { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
+  .led.ok { background: var(--brand); box-shadow: 0 0 9px var(--brand); }
+  .led.warn { background: var(--warnc); box-shadow: 0 0 9px var(--warnc); }
+  .led.bad { background: var(--badc); box-shadow: 0 0 9px var(--badc); }
+
+  /* bouton de fermeture, discret mais accessible */
+  .quit { display: inline-flex; align-items: center; justify-content: center;
+          width: 38px; height: 34px; margin-left: 4px; border-radius: 9px; cursor: pointer;
+          border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+          font-family: var(--mono); font-size: 17px; line-height: 1; padding: 0;
+          transition: background .15s, color .15s, border-color .15s; }
+  .quit:hover { background: #2a1414; color: #ff8a8a; border-color: var(--badc); }
+  .quit:active { transform: translateY(1px); }
+
+  /* bouton neutre (couleur de l'interface) */
+  .iconbtn { display: inline-flex; align-items: center; justify-content: center;
+             width: 38px; height: 34px; margin-left: 4px; border-radius: 9px; cursor: pointer;
+             border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+             font-size: 17px; line-height: 1; padding: 0;
+             transition: background .15s, color .15s; }
+  .iconbtn:hover { background: #22232a; color: var(--text); }
+
+  /* panneau de choix, sous la barre du haut */
+  .panel { display: none; position: fixed; top: 52px; right: 14px; z-index: 900;
+           background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+           padding: 12px 14px; box-shadow: 0 12px 30px rgba(0,0,0,.55); min-width: 250px; }
+  .panel.on { display: block; }
+  .panel h3 { margin: 0 0 9px; font-size: 9.5px; letter-spacing: 1.3px; text-transform: uppercase;
+              color: var(--muted); font-weight: 600; }
+  .swatches { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .sw { width: 30px; height: 30px; border-radius: 8px; cursor: pointer; padding: 0;
+        border: 2px solid transparent; transition: transform .12s, border-color .12s; }
+  .sw:hover { transform: translateY(-2px); }
+  .sw[aria-pressed="true"] { border-color: var(--text); }
+  .panellow { display: flex; align-items: center; gap: 8px; }
+  .panellow input[type=color] { width: 40px; height: 28px; padding: 0; border: 1px solid var(--border);
+                                border-radius: 7px; background: var(--surface); cursor: pointer; }
+  .panellow input[type=text] { flex: 1; background: var(--bg); color: var(--text); min-width: 0;
+                               border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px;
+                               font-family: var(--mono); font-size: 12px; }
+  .paneln { margin-top: 10px; font-size: 11px; color: var(--dim); line-height: 1.4; }
+
+  .strip { display: none; align-items: center; gap: 12px; padding: 0 12px; border-radius: 7px;
+           background: #2a1414; border: 1px solid var(--badc); color: #ffc0c0;
+           font-size: clamp(10px, .5vw, 13px); overflow: hidden; }
+  .strip.on { display: flex; }
+  .strip b { color: #fff; font-weight: 600; }
+  .demo { display: none; align-items: center; gap: 9px; padding: 0 12px; border-radius: 7px;
+          background: #241d0e; border: 1px solid #614c1c; color: #f0c674; font-size: clamp(10px, .5vw, 13px); }
+  .demo.on { display: flex; }
+
+  /* 4 colonnes : Machine · Jeu+Réseau · CPU/GPU/RAM · Processus */
+  .main { display: grid; grid-template-columns: 0.95fr 1.25fr 1.15fr; gap: 0.5vw; min-height: 0; }
+  .col { display: grid; gap: 0.8vh; min-height: 0; min-width: 0; }
+
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
+          padding: 0.9vh 0.7vw; display: flex; flex-direction: column;
+          min-width: 0; min-height: 0; overflow: hidden; }
+  .hd { display: flex; align-items: center; gap: 8px; margin-bottom: 0.6vh; flex: none; }
+  .hd h2 { margin: 0; font-size: clamp(9px, .46vw, 12px); font-weight: 600; letter-spacing: 1.4px;
+           text-transform: uppercase; color: var(--muted); }
+  .hd .sp { flex: 1; }
+  .hd .tag { font-family: var(--mono); font-size: clamp(8px, .4vw, 10.5px); color: var(--dim);
+             overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 62%; }
+
+  .big { display: flex; align-items: baseline; gap: 6px; }
+  .big b { font-family: var(--mono); font-size: clamp(20px, 1.3vw, 34px); font-weight: 600;
+           line-height: 1; letter-spacing: -1.8px; }
+  .big u { text-decoration: none; font-family: var(--mono); font-size: clamp(9px, .48vw, 13px); color: var(--muted); }
+  .big .rt { margin-left: auto; text-align: right; font-family: var(--mono);
+             font-size: clamp(8.5px, .42vw, 11.5px); color: var(--muted); line-height: 1.45; }
+
+  .rows { display: grid; gap: 0.3vh; align-content: start; }
+  .kv { display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+        font-size: clamp(10.5px, .53vw, 14px); }
+  .kv .k { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kv .v { font-family: var(--mono); white-space: nowrap; }
+  .good { color: var(--brand); } .hot { color: var(--warnc); } .crit { color: var(--badc); }
+
+  /* anneau de pourcentage : repris du premier visuel, une seule couleur
+     qui suit le seuil, la valeur au centre */
+  .ringwrap { position: relative; width: 96px; height: 96px; flex: none; margin: 0.4vh 0 0.6vh; }
+  .ringwrap svg { transform: rotate(-90deg); display: block; }
+  /* lueur douce derriere l'anneau, aux couleurs du cadre */
+  .ringwrap::before {
+    content: ""; position: absolute; inset: 8px; border-radius: 50%;
+    background: radial-gradient(circle, var(--border-soft) 0%, transparent 68%);
+    pointer-events: none;
+  }
+  .ringwrap .grad { filter: drop-shadow(0 0 5px rgba(71,209,108,.45)); }
+  .ringwrap .grad.warn { filter: drop-shadow(0 0 5px rgba(226,178,62,.5)); }
+  .ringwrap .grad.crit { filter: drop-shadow(0 0 6px rgba(233,92,92,.55)); }
+  /* remplissage progressif : la jauge glisse vers sa valeur au lieu de sauter */
+  .ringwrap circle[stroke^="#"] { transition: stroke-dashoffset .8s cubic-bezier(.22,.61,.36,1),
+                                             stroke .5s linear; }
+  /* petite pulsation quand la valeur grimpe franchement */
+  @keyframes ringpulse { 0% { opacity: 1 } 45% { opacity: .62 } 100% { opacity: 1 } }
+  .ringwrap.pulse svg { animation: ringpulse .5s ease-out; }
+  .ringwrap .rv { position: absolute; inset: 0; display: flex; align-items: baseline;
+                  justify-content: center; gap: 2px; }
+  .ringwrap .rv b { font-family: var(--mono); font-size: clamp(20px, 1.25vw, 32px);
+                    font-weight: 600; line-height: 1; letter-spacing: -1.5px; }
+  .ringwrap .rv u { text-decoration: none; font-family: var(--mono);
+                    font-size: clamp(9px, .46vw, 13px); color: var(--muted); }
+  .ringwrap.centre .rv { align-items: center; }
+
+  .bar { height: 5px; border-radius: 3px; background: #2a2b2f; overflow: hidden; }
+  .bar > i { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--brand);
+             transition: width .5s linear; }
+  .bar.warn > i { background: var(--warnc); } .bar.bad > i { background: var(--badc); }
+  .bar.blue > i { background: var(--blue); }
+
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6vw; flex: none; }
+  .side { display: flex; flex-direction: column; min-width: 0; gap: 0.3vh; }
+  .side .lab { font-size: clamp(8.5px, .43vw, 11px); letter-spacing: 1.1px; text-transform: uppercase;
+               color: var(--dim); font-weight: 600; }
+
+  /* courbe integree : sa hauteur est fixe, sinon elle ecrase le reste */
+  .inline { position: relative; height: 46px; margin-top: 0.6vh; flex: none; }
+  .inline canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; }
+
+  .temps { display: grid; gap: 0.6vh; }
+  .temp { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; }
+  .temp .tn { font-size: clamp(10.5px, .53vw, 14px); color: var(--muted); white-space: nowrap;
+              overflow: hidden; text-overflow: ellipsis; }
+  .temp .tv { font-family: var(--mono); font-size: clamp(13px, .72vw, 20px); font-weight: 600;
+              min-width: 52px; text-align: right; }
+  .temp .tb { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: #2a2b2f; overflow: hidden; }
+  .temp .tb > i { display: block; height: 100%; }
+
+  .sub { margin-top: 0.7vh; padding-top: 0.7vh; border-top: 1px solid var(--border-soft);
+         display: flex; flex-direction: column; min-height: 0; overflow: visible; }
+  .sub .lab { font-size: clamp(8.5px, .43vw, 11px); letter-spacing: 1.1px; text-transform: uppercase;
+              color: var(--dim); font-weight: 600; margin-bottom: 0.3vh; }
+
+  .fpsrow { display: flex; align-items: baseline; gap: 9px; }
+  .fpsrow b { font-family: var(--mono); font-size: clamp(28px, 1.9vw, 52px); font-weight: 600;
+              line-height: .9; letter-spacing: -2.5px; }
+  .fpsrow u { text-decoration: none; font-family: var(--mono); font-size: clamp(10px, .6vw, 16px); color: var(--muted); }
+  .fpsrow .rt { margin-left: auto; text-align: right; font-family: var(--mono);
+                font-size: clamp(8.5px, .44vw, 12px); color: var(--muted); line-height: 1.45; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5vw; margin-top: 0.7vh; }
+  .stat { background: var(--surface2); border: 1px solid var(--border-mid); border-radius: 7px;
+          padding: 0.5vh 0.4vw; }
+  .stat .l { font-size: clamp(8.5px, .43vw, 11px); letter-spacing: .9px; text-transform: uppercase; color: var(--dim); }
+  .stat .v { font-family: var(--mono); font-size: clamp(13px, .74vw, 20px); font-weight: 600; margin-top: 1px; }
+
+  /* latence : meme forme qu'une barre de charge */
+  .pingbar { display: flex; flex-direction: column; gap: 0.35vh; }
+  .pbrow { display: flex; align-items: baseline; gap: 6px; }
+  .pblab { font-size: clamp(8.5px, .43vw, 11px); letter-spacing: 1.1px; text-transform: uppercase;
+           color: var(--dim); font-weight: 600; }
+  .pbval { margin-left: auto; font-family: var(--mono); font-size: clamp(15px, .85vw, 22px);
+           font-weight: 600; letter-spacing: -1px; }
+  .pbunit { font-family: var(--mono); font-size: clamp(9px, .46vw, 12px); color: var(--muted); }
+  .pbseuils { display: flex; justify-content: space-between; font-family: var(--mono);
+              font-size: clamp(7.5px, .38vw, 10px); color: var(--dim); }
+  .srvs { display: grid; gap: 0.3vh; }
+  .srv { display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+         font-size: clamp(10.5px, .51vw, 13.5px); }
+  .srv .sn { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .srv .sv { font-family: var(--mono); font-weight: 600; }
+
+  table { width: 100%; border-collapse: collapse; font-size: clamp(10.5px, .51vw, 13.5px); }
+  th { text-align: left; font-size: clamp(8.5px, .41vw, 10.5px); letter-spacing: .9px; text-transform: uppercase;
+       color: var(--dim); font-weight: 600; padding-bottom: 2px; }
+  td { padding: 1px 0; font-family: var(--mono); color: var(--text); }
+  td.nm { font-family: var(--font-sans); max-width: 56%; overflow: hidden; text-overflow: ellipsis;
+          white-space: nowrap; color: var(--muted); }
+  th.r, td.r { text-align: right; }
+
+  .band { display: grid; grid-template-columns: 1fr; gap: 0.5vw; }
+  .chart { background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
+           padding: 0.6vh 0.6vw; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  .chart .hd { margin-bottom: 2px; }
+  .chart .hd .now { font-family: var(--mono); font-size: clamp(8px, .42vw, 11px); color: var(--brand); }
+  .chart .cv { position: relative; flex: 1; min-height: 0; }
+  .chart canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; }
+
+  @media (max-width: 1400px) {
+    html, body { overflow: auto; }
+    .app { height: auto; min-height: 100vh; grid-template-rows: auto auto auto auto; }
+    .main { grid-template-columns: 1fr; }
+    .band { height: auto; }
+    .chart { height: 150px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="app">
+  <div class="top">
+    <div class="time" id="clock">--:--<span>:--</span></div>
+    <div class="date" id="date">—</div>
+    <div class="vr"></div>
+    <div class="host"><b id="hostname">—</b><i id="osinfo">—</i></div>
+    <div class="grow"></div>
+    <span class="pill"><span class="led" id="led"></span><span id="statustext">connexion…</span></span>
+    <span class="pill">uptime <b id="uptime" style="margin-left:4px">—</b></span>
+    <span class="pill" id="syncpill">sync —</span>
+    <button class="iconbtn" id="themebtn" title="Couleur de l'interface" aria-label="Couleur de l'interface">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3.2a8.8 8.8 0 1 0 0 17.6c1.1 0 1.7-.7 1.7-1.5 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.1 0-.8.7-1.5 1.5-1.5h1.7A4.1 4.1 0 0 0 20 11.4C20 6.9 16.4 3.2 12 3.2Z"/>
+        <circle cx="7.6" cy="12.2" r="1.15" fill="currentColor" stroke="none"/>
+        <circle cx="9.6" cy="8.4" r="1.15" fill="currentColor" stroke="none"/>
+        <circle cx="13.4" cy="7.4" r="1.15" fill="currentColor" stroke="none"/>
+        <circle cx="16.4" cy="9.9" r="1.15" fill="currentColor" stroke="none"/>
+      </svg>
+    </button>
+    <button class="quit" id="quitbtn" title="Fermer le moniteur">✕</button>
+  </div>
+
+  <div class="panel" id="panel">
+    <h3>Couleur de l'interface</h3>
+    <div class="swatches" id="swatches"></div>
+    <div class="panellow">
+      <input type="color" id="pick" value="#ff5500">
+      <input type="text" id="hex" value="#ff5500" maxlength="7" spellcheck="false">
+    </div>
+    <div class="paneln">Cadres, séparateurs et boutons. Les seuils de charge et de température gardent leurs couleurs : vert, ambre, rouge.</div>
+  </div>
+
+  <div class="strip" id="strip"></div>
+
+  <div class="main">
+    <!-- ===== COLONNE 1 : Machine ===== -->
+    <div class="col" style="grid-template-rows: 1fr;">
+      <div class="card">
+        <div class="hd"><h2>Machine</h2><div class="sp"></div><span class="tag" id="m-os">—</span></div>
+        <div class="rows">
+          <div class="kv"><span class="k">Processeur</span><span class="v" id="m-cpu">—</span></div>
+          <div class="kv"><span class="k">Threads</span><span class="v" id="m-thr">—</span></div>
+          <div class="kv"><span class="k">Carte mère</span><span class="v" id="m-mb">—</span></div>
+          <div class="kv"><span class="k">Uptime</span><span class="v" id="m-up">—</span></div>
+          <div class="kv"><span class="k">Démarré</span><span class="v" id="m-boot">—</span></div>
+          <div class="kv"><span class="k">Adresse IP</span><span class="v" id="m-ip">—</span></div>
+        </div>
+        <div class="sub">
+          <div class="lab">État général <span class="tag" id="healthtag" style="float:right"></span></div>
+          <div class="rows" id="health"></div>
+        </div>
+
+        <div class="sub">
+          <div class="lab">Processus — par CPU</div>
+          <table><thead><tr><th>Nom</th><th class="r">CPU</th><th class="r">RAM</th></tr></thead>
+            <tbody id="procs"></tbody></table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== COLONNE 2 : Jeu, puis Réseau (latence incluse) ===== -->
+    <div class="col" style="grid-template-rows: 1fr 1.05fr;">
+      <div class="card">
+        <div class="hd"><h2>Performance de jeu</h2><div class="sp"></div><span class="tag" id="gamename">aucun jeu</span></div>
+        <div class="fpsrow">
+          <b id="fps">—</b><u>FPS</u>
+          <div class="rt"><span id="frametime">— ms</span><br><span id="fpsrange">— – —</span></div>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="l">1 % low</div><div class="v" id="low1">—</div></div>
+          <div class="stat"><div class="l">0.1 % low</div><div class="v" id="low01">—</div></div>
+          <div class="stat"><div class="l">FPS / watt</div><div class="v" id="fpsw">—</div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="hd"><h2>Réseau</h2><div class="sp"></div><span class="tag" id="nettag">—</span></div>
+        <div class="rows">
+          <div class="kv"><span class="k">Interface</span><span class="v" id="net-if">—</span></div>
+          <div class="kv"><span class="k">Adresse IP</span><span class="v" id="net-ip">—</span></div>
+          <div class="kv"><span class="k">Passerelle</span><span class="v" id="net-gw">—</span></div>
+          <div class="kv"><span class="k">DNS</span><span class="v" id="net-dns">—</span></div>
+          <div class="kv"><span class="k">Connexions</span><span class="v" id="net-conn">—</span></div>
+          <div class="kv"><span class="k">Paquets perdus</span><span class="v" id="net-loss">—</span></div>
+          <div class="kv"><span class="k">Débit ↓ / ↑</span><span class="v" id="net-rate">—</span></div>
+        </div>
+        <div class="inline" style="height:38px"><canvas id="c-net"></canvas></div>
+        <div class="sub">
+          <div class="lab">Latence <span id="pingtarget" style="float:right"></span></div>
+          <div class="pingbar">
+            <div class="pbrow">
+              <span class="pblab">Aller-retour</span>
+              <span class="pbval" id="pingmain">—</span>
+              <span class="pbunit">ms</span>
+            </div>
+            <div class="bar" id="pingbar"><i></i></div>
+            <div class="pbseuils">
+              <span>0</span><span>30 bon</span><span>60 moyen</span><span>100+</span>
+            </div>
+          </div>
+          <div class="srvs" id="pingrows"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== COLONNE 3 : CPU, GPU, RAM (chacune avec sa courbe) ===== -->
+    <div class="col" style="grid-template-rows: 1fr 1fr 1fr;">
+      <div class="card">
+        <div class="hd"><h2>Processeur</h2><div class="sp"></div><span class="tag" id="cpumodel">—</span></div>
+        <div class="pair">
+          <div class="side">
+          <div class="side" style="align-items:center">
+            <div class="ringwrap centre">
+              <svg viewBox="0 0 96 96" width="96" height="96">
+                <!-- fond -->
+                <circle cx="48" cy="48" r="39" fill="none" stroke="#141518" stroke-width="13"/>
+                <!-- zones colorees : vert 0-78, ambre 78-90, rouge 90-100
+                     tracees comme trois arcs distincts, a peine voiles -->
+                <circle cx="48" cy="48" r="39" fill="none" stroke="#183a29" stroke-width="13"
+                        stroke-dasharray="147.0 245" stroke-dashoffset="0" opacity=".38"/>
+                <circle cx="48" cy="48" r="39" fill="none" stroke="#3a3116" stroke-width="13"
+                        stroke-dasharray="61.2 245" stroke-dashoffset="-147.0" opacity=".38"/>
+                <circle cx="48" cy="48" r="39" fill="none" stroke="#3a1c1d" stroke-width="13"
+                        stroke-dasharray="36.8 245" stroke-dashoffset="-208.2" opacity=".38"/>
+                <!-- graduations fines, tous les 10 % -->
+                <g stroke="#3a3b40" stroke-width="1.5" opacity=".9">
+                  <line x1="48" y1="4" x2="48" y2="10"/>
+                  <line x1="92" y1="48" x2="86" y2="48"/>
+                  <line x1="48" y1="92" x2="48" y2="86"/>
+                  <line x1="4" y1="48" x2="10" y2="48"/>
+                  <line x1="76" y1="11.6" x2="72" y2="16.1"/>
+                  <line x1="85" y1="76" x2="79.6" y2="72.9"/>
+                  <line x1="20" y1="76.4" x2="24" y2="72.1"/>
+                  <line x1="11.6" y1="20" x2="16.4" y2="24.3"/>
+                </g>
+                <!-- arc de valeur : eclat plus vif, extremites arrondies -->
+                <circle id="cpu-ring" class="grad" cx="48" cy="48" r="39" fill="none"
+                        stroke="#5ef08a" stroke-width="9" stroke-linecap="round"
+                        stroke-dasharray="245.0" stroke-dashoffset="245.0"/>
+                <!-- petit repere blanc sur la valeur courante -->
+                <circle id="cpu-ring-dot" cx="48" cy="9" r="3.4" fill="#ffffff" opacity="0"/>
+              </svg>
+              <div class="rv"><b id="cpu">0</b><u>%</u></div>
+            </div>
+          </div>
+            <div class="rows">
+              <div class="kv"><span class="k">Fréquence</span><span class="v" id="cpufreq">—</span></div>
+              <div class="kv"><span class="k">Consommation</span><span class="v" id="cpuppt">—</span></div>
+            </div>
+          </div>
+          <div class="side">
+            <div class="lab">Températures</div>
+            <div class="temps" id="cputemps"></div>
+          </div>
+        </div>
+        <div class="inline"><canvas id="c-cpu"></canvas></div>
+      </div>
+
+      <div class="card">
+        <div class="hd"><h2>Carte graphique</h2><div class="sp"></div><span class="tag" id="gpuname">—</span></div>
+        <div class="pair">
+          <div class="side">
+          <div class="side" style="align-items:center">
+            <div class="ringwrap centre">
+              <svg viewBox="0 0 96 96" width="96" height="96">
+                <!-- fond -->
+                <circle cx="48" cy="48" r="39" fill="none" stroke="#141518" stroke-width="13"/>
+                <!-- zones colorees : vert 0-78, ambre 78-90, rouge 90-100
+                     tracees comme trois arcs distincts, a peine voiles -->
+                <circle cx="48" cy="48" r="39" fill="none" stroke="#183a29" stroke-width="13"
+                        stroke-dasharray="208.2 245" stroke-dashoffset="0" opacity=".38"/>
+                <circle cx="48" cy="48" r="39" fill="none" stroke="#3a3116" stroke-width="13"
+                        stroke-dasharray="24.5 245" stroke-dashoffset="-208.2" opacity=".38"/>
+                <circle cx="48" cy="48" r="39" fill="none" stroke="#3a1c1d" stroke-width="13"
+                        stroke-dasharray="12.2 245" stroke-dashoffset="-232.8" opacity=".38"/>
+                <!-- graduations fines, tous les 10 % -->
+                <g stroke="#3a3b40" stroke-width="1.5" opacity=".9">
+                  <line x1="48" y1="4" x2="48" y2="10"/>
+                  <line x1="92" y1="48" x2="86" y2="48"/>
+                  <line x1="48" y1="92" x2="48" y2="86"/>
+                  <line x1="4" y1="48" x2="10" y2="48"/>
+                  <line x1="76" y1="11.6" x2="72" y2="16.1"/>
+                  <line x1="85" y1="76" x2="79.6" y2="72.9"/>
+                  <line x1="20" y1="76.4" x2="24" y2="72.1"/>
+                  <line x1="11.6" y1="20" x2="16.4" y2="24.3"/>
+                </g>
+                <!-- arc de valeur : eclat plus vif, extremites arrondies -->
+                <circle id="gpu-ring" class="grad" cx="48" cy="48" r="39" fill="none"
+                        stroke="#5ef08a" stroke-width="9" stroke-linecap="round"
+                        stroke-dasharray="245.0" stroke-dashoffset="245.0"/>
+                <!-- petit repere blanc sur la valeur courante -->
+                <circle id="gpu-ring-dot" cx="48" cy="9" r="3.4" fill="#ffffff" opacity="0"/>
+              </svg>
+              <div class="rv"><b id="gpu">0</b><u>%</u></div>
+            </div>
+          </div>
+            <div class="rows">
+              <div class="kv"><span class="k">Puissance</span><span class="v" id="gpuwatt">—</span></div>
+              <div class="kv"><span class="k">Fréquence</span><span class="v" id="gpuclk">—</span></div>
+              <div class="kv"><span class="k">VRAM</span><span class="v" id="gpuvram">—</span></div>
+            </div>
+          </div>
+          <div class="side">
+            <div class="lab">Températures</div>
+            <div class="temps" id="gputemps"></div>
+          </div>
+        </div>
+        <div class="inline"><canvas id="c-gpu"></canvas></div>
+      </div>
+
+      <div class="card">
+        <div class="hd"><h2>Mémoire vive</h2><div class="sp"></div><span class="tag" id="ramtag">—</span></div>
+        <div class="pair">
+          <div class="side">
+          <div class="side" style="align-items:center">
+            <div class="ringwrap centre">
+              <svg viewBox="0 0 96 96" width="96" height="96">
+                <!-- fond -->
+                <circle cx="48" cy="48" r="39" fill="none" stroke="#141518" stroke-width="13"/>
+                <!-- zones colorees : vert 0-78, ambre 78-90, rouge 90-100
+                     tracees comme trois arcs distincts, a peine voiles -->
+                <circle cx="48" cy="48" r="39" fill="none" stroke="#183a29" stroke-width="13"
+                        stroke-dasharray="183.8 245" stroke-dashoffset="0" opacity=".38"/>
+                <circle cx="48" cy="48" r="39" fill="none" stroke="#3a3116" stroke-width="13"
+                        stroke-dasharray="36.8 245" stroke-dashoffset="-183.8" opacity=".38"/>
+                <circle cx="48" cy="48" r="39" fill="none" stroke="#3a1c1d" stroke-width="13"
+                        stroke-dasharray="24.5 245" stroke-dashoffset="-220.5" opacity=".38"/>
+                <!-- graduations fines, tous les 10 % -->
+                <g stroke="#3a3b40" stroke-width="1.5" opacity=".9">
+                  <line x1="48" y1="4" x2="48" y2="10"/>
+                  <line x1="92" y1="48" x2="86" y2="48"/>
+                  <line x1="48" y1="92" x2="48" y2="86"/>
+                  <line x1="4" y1="48" x2="10" y2="48"/>
+                  <line x1="76" y1="11.6" x2="72" y2="16.1"/>
+                  <line x1="85" y1="76" x2="79.6" y2="72.9"/>
+                  <line x1="20" y1="76.4" x2="24" y2="72.1"/>
+                  <line x1="11.6" y1="20" x2="16.4" y2="24.3"/>
+                </g>
+                <!-- arc de valeur : eclat plus vif, extremites arrondies -->
+                <circle id="ram-ring" class="grad" cx="48" cy="48" r="39" fill="none"
+                        stroke="#5ef08a" stroke-width="9" stroke-linecap="round"
+                        stroke-dasharray="245.0" stroke-dashoffset="245.0"/>
+                <!-- petit repere blanc sur la valeur courante -->
+                <circle id="ram-ring-dot" cx="48" cy="9" r="3.4" fill="#ffffff" opacity="0"/>
+              </svg>
+              <div class="rv"><b id="ram">0</b><u>%</u></div>
+            </div>
+          </div>
+            <div class="rows">
+              <div class="kv"><span class="k">Utilisée</span><span class="v" id="ramgb">—</span></div>
+              <div class="kv"><span class="k">Swap</span><span class="v" id="ramswap">—</span></div>
+            </div>
+          </div>
+          <div class="side">
+            <div class="lab">Barrettes</div>
+            <div class="temps" id="ramtemps"></div>
+          </div>
+        </div>
+        <div class="inline"><canvas id="c-ram"></canvas></div>
+      </div>
+    </div>
+
+<script>
+const ENDPOINT = "/stats", N = 120;
+
+/* ---------- démo (si le serveur ne répond pas) ---------- */
+let dt = 0;
+const wv = (a, b, s) => a + (b - a) * (0.5 + 0.5 * Math.sin(dt / s));
+
+/* ---------- helpers ---------- */
+const $ = (i) => document.getElementById(i);
+const cl = (v, a, b) => Math.min(b, Math.max(a, v));
+const nf = (v, d = 0) => (v == null || isNaN(v)) ? "—" : Number(v).toFixed(d);
+const dur = (s) => {
+  if (s == null) return "—";
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d}j ${h}h` : `${h}h ${m}m`;
+};
+const set = (id, txt) => { const e = $(id); if (e) e.textContent = txt; };
+const setHTML = (id, html) => { const e = $(id); if (e) e.innerHTML = html; };
+function setBar(el, pct, cls) {
+  if (!el) return;
+  const i = el.querySelector("i"); if (!i) return;
+  i.style.width = cl(pct, 0, 100) + "%";
+  el.className = "bar" + (cls ? " " + cls : "") + (pct >= 90 ? " bad" : pct >= 78 ? " warn" : "");
+}
+function tcol(v, w, c) { return v >= c ? "crit" : v >= w ? "hot" : "good"; }
+function tbar(v, w, c) { return v >= c ? "#e95c5c" : v >= w ? "#e2b23e" : "#47d16c"; }
+function tempRows(items) {
+  return items.map(t => {
+    if (t.value == null) {
+      return `<div class="temp"><span class="tn">${t.label}</span><span class="tv">—</span><span class="tb"></span></div>`;
+    }
+    const c = tcol(t.value, t.warn, t.crit);
+    return `<div class="temp"><span class="tn">${t.label}</span>
+      <span class="tv ${c}">${t.value}°</span>
+      <span class="tb"><i style="width:${cl(t.value,0,100)}%;background:${tbar(t.value,t.warn,t.crit)}"></i></span></div>`;
+  }).join("");
+}
+
+/* ---------- graphiques ---------- */
+const z = () => Array.from({ length: N }, () => null);
+const D = { cpu: z(), gpu: z(), ram: z(), down: z(), up: z() };
+const L = Array.from({ length: N }, () => "");
+const AX = { grid: { color: "rgba(110,130,155,.08)", drawTicks: false }, border: { display: false },
+  ticks: { color: "#5e5f64", font: { size: 7.5, family: "ui-monospace, monospace" }, maxTicksLimit: 2, padding: 2 } };
+const OPT = (max, cb, legend) => ({ responsive: true, maintainAspectRatio: false, animation: false,
+  layout: { padding: { top: 2, right: 2, bottom: 0, left: 0 } },
+  plugins: { legend: { display: !!legend, position: "top", align: "end",
+    labels: { color: "#8c8d92", boxWidth: 6, boxHeight: 6, usePointStyle: true, pointStyle: "circle",
+              font: { size: 8 }, padding: 4 } }, tooltip: { enabled: false } },
+  scales: { x: { ...AX, grid: { display: false }, ticks: { display: false } },
+            y: { ...AX, min: 0, max, ticks: { ...AX.ticks, callback: cb } } },
+  elements: { point: { radius: 0 }, line: { tension: .35, borderWidth: 1.5 } } });
+const mk = (id, sets, o) => {
+  const el = $(id);
+  if (!el || typeof Chart === "undefined") return null;
+  return new Chart(el, { type: "line", data: { labels: L, datasets: sets }, options: o });
+};
+
+const CH = {
+  cpu: mk("c-cpu", [{ label: "CPU", data: D.cpu, borderColor: "#47d16c",
+    backgroundColor: "rgba(71,209,108,.14)", fill: true }], OPT(100, v => v + "%")),
+  gpu: mk("c-gpu", [{ label: "GPU", data: D.gpu, borderColor: "#3fa9ff",
+    backgroundColor: "rgba(63,169,255,.14)", fill: true }], OPT(100, v => v + "%")),
+  ram: mk("c-ram", [{ label: "RAM", data: D.ram, borderColor: "#c084fc",
+    backgroundColor: "rgba(192,132,252,.14)", fill: true }], OPT(100, v => v + "%")),
+  net: mk("c-net", [
+    { label: "↓ descendant", data: D.down, borderColor: "#3fa9ff", backgroundColor: "rgba(63,169,255,.12)", fill: true },
+    { label: "↑ montant", data: D.up, borderColor: "#47d16c", backgroundColor: "rgba(71,209,108,.10)", fill: true }
+  ], OPT(50, v => v >= 100 ? (v / 1000).toFixed(1) + "G" : v + "M", true))
+};
+
+function push(s) {
+  const P = (a, v) => { a.push(v == null ? null : v); a.shift(); };
+  P(D.cpu, s.cpu_pct); P(D.gpu, s.gpu_pct); P(D.ram, s.ram_pct);
+  P(D.down, s.net_down_mbps); P(D.up, s.net_up_mbps);
+  const nmax = Math.max(10, ...D.down, ...D.up);
+  if (CH.net) CH.net.options.scales.y.max = Math.ceil(nmax / 10) * 10;
+  Object.values(CH).forEach(c => { if (c) c.update("none"); });
+}
+
+/* ---------- barre de latence ---------- */
+function setPing(ms) {
+  const el = $("pingbar");
+  const v = $("pingmain");
+  const val = (ms == null) ? null : Number(ms);
+  if (v) v.textContent = val == null ? "—" : Math.round(val);
+  if (!el) return;
+  const i = el.querySelector("i");
+  if (!i) return;
+  /* echelle : 100 ms = barre pleine, ce qui rend les petits ecarts lisibles */
+  const pct = val == null ? 0 : cl(val, 0, 100);
+  i.style.width = pct + "%";
+  const col = val == null ? "#2a2b2f"
+            : val >= 60 ? "#e95c5c" : val >= 30 ? "#e2b23e" : "#47d16c";
+  i.style.background = col;
+  if (v) v.style.color = val == null ? "" : col;
+}
+
+/* ---------- animation des anneaux ---------- */
+/*   La barre se remplit en glissant vers la nouvelle valeur (le CSS fait la
+     transition), et l'anneau pulse brievement si la hausse depasse 8 points. */
+const RING_LEN = 238.8;
+const _ringPrev = { cpu: null, gpu: null, ram: null };
+
+function setRing(ringId, numId, value) {
+  const el = $(ringId), num = $(numId);
+  const val = (value == null || isNaN(value)) ? null : Number(value);
+  if (num) num.textContent = val == null ? "—" : Math.round(val);
+  if (!el) return;
+  const pct = val == null ? 0 : cl(val, 0, 100);
+  el.style.strokeDashoffset = String(RING_LEN * (1 - pct / 100));
+  /* seuils propres a chaque tuile : 60/85 CPU, 85/95 GPU, 75/90 RAM */
+  const S = { "cpu": [60, 85], "gpu": [85, 95], "ram": [75, 90] };
+  const kk = ringId.split("-")[0];
+  const [mid, high] = S[kk] || [78, 90];
+  const col = val == null ? "#2a2b2f" : val >= high ? "#e95c5c" : val >= mid ? "#e2b23e" : "#47d16c";
+  el.setAttribute("stroke", col);
+
+  // pulsation sur une hausse marquee
+  const key = ringId.split("-")[0];
+  const before = _ringPrev[key];
+  const wrap = el.closest(".ringwrap");
+  if (wrap && before != null && val != null && val - before >= 8) {
+    wrap.classList.remove("pulse");
+    void wrap.offsetWidth;          /* relance l'animation */
+    wrap.classList.add("pulse");
+    setTimeout(() => wrap.classList.remove("pulse"), 600);
+  }
+  _ringPrev[key] = val;
+}
+
+/* ---------- rendu ---------- */
+function render(s) {
+  set("hostname", s.hostname || "—");
+  set("osinfo", s.os || "");
+  set("uptime", dur(s.uptime));
+
+  const cpuName = (s.cpu_model || "—").replace(/^AMD\s+/, "").replace(/\s+\d+-Core.*$/, "");
+  set("m-cpu", cpuName); set("m-thr", s.cpu_threads ?? "—");
+  set("m-mb", s.motherboard || "—"); set("m-up", dur(s.uptime));
+  set("m-boot", s.boot_time || "—"); set("m-ip", s.ip || "—");
+  set("m-os", s.os || "—");
+
+  set("cpumodel", cpuName);
+  setRing("cpu-ring", "cpu", s.cpu_pct);
+  set("cpufreq", s.cpu_clock ? nf(s.cpu_clock, 2) + " GHz" : "—");
+  set("cpuppt", s.cpu_ppt != null ? nf(s.cpu_ppt, 1) + " W" : "—");
+  setHTML("cputemps", tempRows([
+    { label: "Tctl/Tdie", value: s.cpu_temp ?? null, warn: 80, crit: 90 },
+    { label: "CCD1 Tdie", value: s.cpu_ccd_temp ?? null, warn: 78, crit: 88 }
+  ]));
+
+  set("gpuname", (s.gpu_name || "—").replace(/^NVIDIA\s+/, ""));
+  setRing("gpu-ring", "gpu", s.gpu_pct);
+  set("gpuwatt", s.gpu_watt != null ? `${nf(s.gpu_watt,0)} / ${s.gpu_watt_limit ?? "—"} W` : "—");
+  set("gpuclk", s.gpu_clock ? nf(s.gpu_clock >= 100 ? s.gpu_clock / 1000 : s.gpu_clock, 2) + " GHz" : "—");
+  set("gpuvram", s.gpu_vram_used != null
+    ? `${nf(s.gpu_vram_used,1)} / ${nf(s.gpu_vram_total,0)} Go` : "—");
+  setHTML("gputemps", tempRows([
+    { label: "GPU core", value: s.gpu_temp ?? null, warn: 78, crit: 85 },
+    { label: "Mémoire GDDR7", value: s.gpu_mem_temp ?? null, warn: 90, crit: 100 }
+  ]));
+
+  set("ramtag", s.ram_clock ? s.ram_clock + " MT/s" : "—");
+  setRing("ram-ring", "ram", s.ram_pct);
+  set("ramgb", s.ram_total_gb ? `${nf(s.ram_used_gb,1)} / ${nf(s.ram_total_gb,0)} Go` : "—");
+  set("ramswap", s.swap_pct != null ? s.swap_pct + " %" : "—");
+  setHTML("ramtemps", tempRows([
+    { label: "DIMM #1", value: s.ram_temp ?? null, warn: 55, crit: 70 }
+  ]));
+
+  set("gamename", s.game || "aucun jeu");
+  set("fps", s.fps ?? "—");
+  set("frametime", s.frame_time != null ? nf(s.frame_time, 2) + " ms" : "— ms");
+  set("fpsrange", `${s.fps_min ?? "—"} – ${s.fps_max ?? "—"} FPS`);
+  set("low1", s.fps_low1 ?? "—");
+  set("low01", s.fps_low01 ?? "—");
+  set("fpsw", (s.fps && s.gpu_watt) ? nf(s.fps / s.gpu_watt, 2) : "—");
+
+  const loss = s.packet_loss ?? 0;
+  const g = loss > 2 || (s.ping ?? 0) > 80 ? ["Mauvais", "bad"]
+          : loss > .5 || (s.ping ?? 0) > 45 ? ["Moyen", "warn"] : ["Excellent", "ok"];
+  const nt = $("nettag");
+  if (nt) { nt.textContent = g[0]; nt.className = "tag " + g[1]; }
+  set("net-if", s.net_iface || "—");
+  set("net-ip", s.ip || "—");
+  set("net-gw", s.gateway || "—");
+  set("net-dns", s.dns || "—");
+  set("net-conn", s.tcp_connections ?? "—");
+  const lossEl = $("net-loss");
+  if (lossEl) {
+    lossEl.textContent = nf(loss, 1) + " %";
+    lossEl.className = "v " + (loss > 2 ? "crit" : loss > 0.5 ? "hot" : "good");
+  }
+  const rateEl = $("net-rate");
+  if (rateEl) {
+    const busy = (s.net_down_mbps ?? 0) + (s.net_up_mbps ?? 0);
+    rateEl.textContent = `${nf(s.net_down_mbps,1)} / ${nf(s.net_up_mbps,1)} Mb/s`;
+    rateEl.className = "v " + (busy > 50 ? "good" : busy > 1 ? "hot" : "");
+  }
+
+  set("pingmain", s.ping ?? "—");
+  set("pingtarget", s.ping_target ? "→ " + s.ping_target : "");
+  setPing(s.ping);
+  setHTML("pingrows", (s.ping_servers || []).map(p => {
+    const c = p.ping == null ? "" : p.ping > 45 ? "crit" : p.ping > 30 ? "hot" : "good";
+    return `<div class="srv"><span class="sn">${p.name}</span><span class="sv ${c}">${p.ping ?? "—"}</span></div>`;
+  }).join("") || `<div class="srv"><span class="sn">en attente…</span></div>`);
+
+  setHTML("procs", (s.processes || []).slice(0, 6).map(p =>
+    `<tr><td class="nm" title="${p.name}">${p.name}</td>
+      <td class="r">${p.cpu}%</td><td class="r">${nf(p.mem,1)} G</td></tr>`).join(""));
+
+  const rows = [];
+  const add = (k, v, c) => rows.push(
+    `<div class="kv"><span class="k">${k}</span><span class="v ${c || ""}">${v}</span></div>`);
+  add("Température CPU", (s.cpu_temp ?? "—") + " °C",
+      s.cpu_temp >= 90 ? "crit" : s.cpu_temp >= 80 ? "hot" : "good");
+  add("Température GPU", (s.gpu_temp ?? "—") + " °C",
+      s.gpu_temp >= 85 ? "crit" : s.gpu_temp >= 78 ? "hot" : "good");
+  add("Mémoire GDDR7", (s.gpu_mem_temp ?? "—") + " °C",
+      s.gpu_mem_temp >= 100 ? "crit" : s.gpu_mem_temp >= 90 ? "hot" : "good");
+  add("Température RAM", s.ram_temp != null ? s.ram_temp + " °C" : "—",
+      s.ram_temp >= 70 ? "crit" : s.ram_temp >= 55 ? "hot" : "good");
+  add("Charge CPU", (s.cpu_pct ?? "—") + " %", (s.cpu_pct ?? 0) >= 95 ? "hot" : "");
+  add("Charge GPU", (s.gpu_pct ?? "—") + " %", (s.gpu_pct ?? 0) >= 95 ? "hot" : "");
+  add("Usage mémoire", (s.ram_pct ?? "—") + " %", (s.ram_pct ?? 0) >= 90 ? "hot" : "");
+  add("Perte de paquets", nf(loss, 1) + " %", loss > 2 ? "crit" : "");
+  add("Latence", (s.ping ?? "—") + " ms", (s.ping ?? 0) > 80 ? "crit" : (s.ping ?? 0) > 45 ? "hot" : "");
+  add("Uptime", dur(s.uptime), "");
+  setHTML("health", rows.join(""));
+  const h = $("healthtag");
+  if (h) {
+    const bad = rows.some(r => r.includes("crit"));
+    const warn = rows.some(r => r.includes('"hot"'));
+    h.textContent = bad ? "Anomalie" : warn ? "à surveiller" : "Nominal";
+    h.className = "tag " + (bad ? "crit" : warn ? "hot" : "good");
+  }
+
+  const A = [];
+  if ((s.cpu_temp ?? 0) >= 90) A.push(["CPU", s.cpu_temp + " °C"]);
+  if ((s.cpu_temp ?? 0) >= 80 && (s.cpu_temp ?? 0) < 90) A.push(["CPU chaud", s.cpu_temp + " °C"]);
+  if ((s.gpu_temp ?? 0) >= 85) A.push(["GPU", s.gpu_temp + " °C"]);
+  if ((s.gpu_mem_temp ?? 0) >= 100) A.push(["Mémoire GPU", s.gpu_mem_temp + " °C"]);
+  if ((s.ram_temp ?? 0) >= 70) A.push(["RAM", s.ram_temp + " °C"]);
+  if ((s.cpu_pct ?? 0) >= 95) A.push(["CPU saturé", s.cpu_pct + " %"]);
+  if ((s.ram_pct ?? 0) >= 90) A.push(["RAM saturée", s.ram_pct + " %"]);
+  if (loss > 2) A.push(["Perte de paquets", nf(loss,1) + " %"]);
+  if ((s.ping ?? 0) > 80) A.push(["Latence", s.ping + " ms"]);
+  const st = $("strip");
+  if (st) {
+    if (A.length) {
+      st.className = "strip on";
+      st.innerHTML = A.map(([k, v]) => `<span><b>${k}</b> ${v}</span>`).join('<span style="opacity:.35">|</span>');
+    } else st.className = "strip";
+  }
+}
+
+/* ---------- affichage vide (serveur arrete) ---------- */
+function renderVide() {
+  ["hostname","osinfo","uptime","cpu","gpu","ram","fps","pingmain"].forEach(id => set(id, "—"));
+  ["cpu-ring","gpu-ring","ram-ring"].forEach(id => {
+    const el = $(id);
+    if (el) { el.style.strokeDashoffset = "245"; el.setAttribute("stroke", "#2a2b2f"); }
+  });
+  setHTML("cputemps", ""); setHTML("gputemps", ""); setHTML("pingrows", "");
+  setHTML("procs", ""); setHTML("health", ""); setHTML("ramtemps", "");
+  set("statustext", "hors ligne");
+}
+
+/* ---------- horloge et boucle ---------- */
+function tick() {
+  const d = new Date(), p = (x) => String(x).padStart(2, "0");
+  const c = $("clock");
+  if (c) c.innerHTML = `${p(d.getHours())}:${p(d.getMinutes())}<span>:${p(d.getSeconds())}</span>`;
+  set("date", d.toLocaleDateString("fr-FR",
+    { weekday: "long", day: "numeric", month: "long", year: "numeric" }));
+}
+function setLed(c, t) {
+  const l = $("led"); if (l) l.className = "led " + c;
+  set("statustext", t);
+}
+let demoTimer = null, misses = 0;
+
+async function poll() {
+  try {
+    const ac = new AbortController(), to = setTimeout(() => ac.abort(), 2500);
+    const r = await fetch(ENDPOINT + "?t=" + Date.now(), { signal: ac.signal, cache: "no-store" });
+    clearTimeout(to);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const s = await r.json();
+    misses = 0;
+    if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+    const dm = $("demo"); if (dm) dm.className = "demo";
+    setLed("ok", "en direct");
+    set("syncpill", "sync " + new Date().toLocaleTimeString("fr-FR"));
+    render(s); push(s);
+  } catch (e) {
+    misses++;
+    if (misses < 3) return;
+    /* Plus de mode démo : quand le serveur s'arrête, on efface simplement les
+       valeurs au lieu d'afficher des chiffres inventés. */
+    setLed("bad", "hors ligne");
+    const dm = $("demo"); if (dm) dm.className = "demo";
+    if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+    if (misses === 3) renderVide();
+  }
+}
+
+/* ---------- fermeture du moniteur ---------- */
+/* Fermeture : on ferme d'abord la FENETRE (instantane, comme le bouton de
+   Windows), puis on previent le serveur sans attendre sa reponse. */
+const quitBtn = $("quitbtn");
+if (quitBtn) {
+  quitBtn.addEventListener("click", () => {
+    quitBtn.textContent = "…";
+    /* le serveur : on n'attend pas, il s'arretera de son cote */
+    try { fetch("/quit", { cache: "no-store" }).catch(() => {}); } catch (e) {}
+    /* la fenetre : appel direct, immediat */
+    try {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.fermer) {
+        window.pywebview.api.fermer();
+        return;
+      }
+    } catch (e) {}
+    /* repli si l'API n'est pas disponible (page ouverte dans un navigateur) */
+    try { window.close(); } catch (e) {}
+  });
+}
+
+/* ---------- couleur de l'interface ---------- */
+/*   Seule la teinte des cadres change : les seuils (vert, ambre, rouge)
+     gardent leurs couleurs, sinon changer de thème changerait le sens
+     des alertes. Le choix est mémorisé dans le navigateur. */
+const PALETTE = [
+  ["#ff5500", "orange"],
+  ["#3fa9ff", "bleu"],
+  ["#c084fc", "violet"],
+  ["#47d16c", "vert"],
+  ["#ff2e88", "magenta"],
+  ["#e2b23e", "ambre"],
+  ["#8c8d92", "gris"]
+];
+const CLE_THEME = "moniteur.couleur";
+
+function appliquerTheme(hex) {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return false;
+  const r = parseInt(hex.slice(1, 3), 16);
+  const v = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const root = document.documentElement.style;
+  root.setProperty("--border", hex);
+  /* les traits discrets suivent la meme teinte, en plus transparent */
+  root.setProperty("--border-soft", `rgba(${r},${v},${b},.28)`);
+  root.setProperty("--border-mid", `rgba(${r},${v},${b},.35)`);
+  const pick = $("pick"), champ = $("hex");
+  if (pick) pick.value = hex;
+  if (champ) champ.value = hex;
+  document.querySelectorAll(".sw").forEach(b =>
+    b.setAttribute("aria-pressed", b.dataset.hex.toLowerCase() === hex.toLowerCase() ? "true" : "false"));
+  try { localStorage.setItem(CLE_THEME, hex); } catch (e) {}
+  /* on enregistre aussi cote serveur : le stockage du navigateur ne survit
+     pas d'un lancement a l'autre avec WebView2 */
+  try { fetch("/theme?set=" + encodeURIComponent(hex), { cache: "no-store" }).catch(() => {}); } catch (e) {}
+  return true;
+}
+
+/* pastilles de la palette */
+const zone = $("swatches");
+if (zone) {
+  PALETTE.forEach(([hex, nom]) => {
+    const b = document.createElement("button");
+    b.className = "sw";
+    b.dataset.hex = hex;
+    b.style.background = hex;
+    b.title = nom;
+    b.setAttribute("aria-label", nom);
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", () => appliquerTheme(hex));
+    zone.appendChild(b);
+  });
+}
+
+/* choix libre */
+const pick = $("pick"), hexField = $("hex");
+if (pick) pick.addEventListener("input", () => appliquerTheme(pick.value));
+if (hexField) {
+  hexField.addEventListener("change", () => {
+    let v = hexField.value.trim();
+    if (v && v[0] !== "#") v = "#" + v;
+    if (!appliquerTheme(v)) hexField.value = getComputedStyle(document.documentElement)
+      .getPropertyValue("--border").trim();
+  });
+}
+
+/* ouverture et fermeture du panneau */
+/* Ouverture du panneau : l'ecouteur est pose SUR LE BOUTON lui-meme.
+   C'est la methode la plus directe, sans dependre de la propagation des
+   evenements dans le document. */
+const themeBtn = document.getElementById("themebtn");
+const panel = document.getElementById("panel");
+
+function ouvrirPanneau() {
+  if (!panel) return;
+  panel.style.display = "block";
+  panel.classList.add("on");
+}
+function fermerPanneau() {
+  if (!panel) return;
+  panel.classList.remove("on");
+  panel.style.display = "none";
+}
+function basculerPanneau() {
+  if (!panel) return;
+  if (panel.classList.contains("on")) fermerPanneau();
+  else ouvrirPanneau();
+}
+
+if (themeBtn) {
+  themeBtn.onclick = function (ev) {
+    if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+    basculerPanneau();
+  };
+}
+
+/* clic en dehors du panneau : on ferme */
+document.addEventListener("click", function (ev) {
+  if (!panel || !panel.classList.contains("on")) return;
+  if (panel.contains(ev.target)) return;
+  if (themeBtn && themeBtn.contains(ev.target)) return;
+  fermerPanneau();
+});
+
+/* Echap ferme aussi */
+document.addEventListener("keydown", function (ev) {
+  if (ev.key === "Escape") fermerPanneau();
+});
+
+/* appliquer le choix memorise au chargement : d'abord le navigateur,
+   puis le fichier de reglages du serveur (prioritaire) */
+try {
+  const memo = localStorage.getItem(CLE_THEME);
+  if (memo) appliquerTheme(memo);
+} catch (e) {}
+
+fetch("/theme", { cache: "no-store" })
+  .then(r => r.json())
+  .then(j => { if (j && j.couleur) appliquerTheme(j.couleur); })
+  .catch(() => {});
+
+window.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && ["+", "-", "=", "0"].includes(e.key)) e.preventDefault();
+}, { passive: false });
+window.addEventListener("wheel", (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
+
+tick(); setInterval(tick, 250);
+poll(); setInterval(poll, 1000);
+</script>
+</body>
+</html>
