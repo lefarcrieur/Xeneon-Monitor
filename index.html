@@ -116,6 +116,8 @@
         font-size: clamp(10.5px, .53vw, 14px); }
   .kv .k { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .kv .v { font-family: var(--mono); white-space: nowrap; }
+  /* transfert lourd : la valeur ressort en gras */
+  .kv .v.fort { font-weight: 700; text-shadow: 0 0 8px rgba(71,209,108,.45); }
   .good { color: var(--brand); } .hot { color: var(--warnc); } .crit { color: var(--badc); }
 
   /* anneau de pourcentage : repris du premier visuel, une seule couleur
@@ -314,7 +316,7 @@
           <div class="kv"><span class="k">DNS</span><span class="v" id="net-dns">—</span></div>
           <div class="kv"><span class="k">Connexions</span><span class="v" id="net-conn">—</span></div>
           <div class="kv"><span class="k">Paquets perdus</span><span class="v" id="net-loss">—</span></div>
-          <div class="kv"><span class="k">Débit ↓ / ↑</span><span class="v" id="net-rate">—</span></div>
+          <div class="kv"><span class="k">Débit</span><span class="v" id="net-rate">—</span></div>
         </div>
         <div class="inline" style="height:38px"><canvas id="c-net"></canvas></div>
         <div class="sub">
@@ -558,8 +560,8 @@ const CH = {
   ram: mk("c-ram", [{ label: "RAM", data: D.ram, borderColor: "#c084fc",
     backgroundColor: "rgba(192,132,252,.14)", fill: true }], OPT(100, v => v + "%")),
   net: mk("c-net", [
-    { label: "↓ descendant", data: D.down, borderColor: "#3fa9ff", backgroundColor: "rgba(63,169,255,.12)", fill: true },
-    { label: "↑ montant", data: D.up, borderColor: "#47d16c", backgroundColor: "rgba(71,209,108,.10)", fill: true }
+    { label: "↑ montant", data: D.up, borderColor: "#47d16c", backgroundColor: "rgba(71,209,108,.10)", fill: true },
+    { label: "↓ descendant", data: D.down, borderColor: "#3fa9ff", backgroundColor: "rgba(63,169,255,.12)", fill: true }
   ], OPT(50, v => v >= 100 ? (v / 1000).toFixed(1) + "G" : v + "M", true))
 };
 
@@ -686,11 +688,18 @@ function render(s) {
     lossEl.textContent = nf(loss, 1) + " %";
     lossEl.className = "v " + (loss > 2 ? "crit" : loss > 0.5 ? "hot" : "good");
   }
+  /* Debit reseau : un debit n'est jamais une panne, seulement une activite.
+       < 20 Mb/s    : neutre          (bruit de fond, mises a jour)
+       20 a 750     : vert            (activite reelle : jeu, streaming)
+       >= 750 Mb/s  : vert gras       (transfert lourd, ligne bien utilisee) */
   const rateEl = $("net-rate");
   if (rateEl) {
-    const busy = (s.net_down_mbps ?? 0) + (s.net_up_mbps ?? 0);
-    rateEl.textContent = `${nf(s.net_down_mbps,1)} / ${nf(s.net_up_mbps,1)} Mb/s`;
-    rateEl.className = "v " + (busy > 50 ? "good" : busy > 1 ? "hot" : "");
+    const busy = Math.max(s.net_down_mbps ?? 0, s.net_up_mbps ?? 0);
+    /* ordre affiche : montant puis descendant ; l'unite suit le descendant,
+       qui est la valeur de reference */
+    rateEl.textContent =
+      `↑ ${nf(s.net_up_mbps,1)} Mb/s  ↓ ${nf(s.net_down_mbps,1)}`;
+    rateEl.className = "v " + (busy < 20 ? "" : busy >= 750 ? "good fort" : "good");
   }
 
   set("pingmain", s.ping ?? "—");
