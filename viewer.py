@@ -126,22 +126,45 @@ def main():
 
     fenetre["w"] = window
 
-    # Surveillance : quand le serveur s'arrete (bouton de fermeture de la page),
-    # la fenetre se ferme d'elle-meme au lieu de rester ouverte sur des tirets.
+    # Surveillance : quand le serveur s'ARRETE, la fenetre se ferme d'elle-meme.
+    #
+    # Attention : le serveur peut legitimement ne pas repondre pendant
+    # plusieurs secondes (cycle de ping, lecture des capteurs). Un compteur
+    # court fermait la fenetre alors que tout allait bien. On exige donc
+    # vingt secondes d'absence ET la disparition du port, ce qui distingue
+    # « occupe » de « arrete ».
+    def port_ouvert():
+        """Le serveur ecoute-t-il encore sur le port ?"""
+        import socket
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(1.0)
+        try:
+            return s.connect_ex(("127.0.0.1", 8770)) == 0
+        except Exception:
+            return False
+        finally:
+            s.close()
+
     def watch_server(win, w):
-        misses = 0
+        absences = 0
         while True:
-            time.sleep(1.0)
+            time.sleep(2.0)
+            vivant = False
             try:
-                with urllib.request.urlopen(URL + "stats", timeout=2) as r:
-                    if r.status == 200:
-                        misses = 0
-                        continue
-                misses += 1
+                with urllib.request.urlopen(URL + "stats", timeout=6) as r:
+                    vivant = (r.status == 200)
             except Exception:
-                misses += 1
-            # trois secondes sans reponse : le serveur est parti
-            if misses >= 3:
+                vivant = False
+            if vivant:
+                absences = 0
+                continue
+            # pas de reponse : le serveur est-il seulement occupe ?
+            if port_ouvert():
+                absences = 0
+                continue
+            absences += 1
+            # dix cycles de 2 s sans port ni reponse : le serveur est parti
+            if absences >= 10:
                 try:
                     w.destroy()
                 except Exception:
