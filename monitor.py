@@ -49,8 +49,9 @@ PING_TARGETS = [
     ("Riot EU-West", "104.160.141.3"),
     ("Steam CDN Paris", "185.25.182.1"),
 ]
-PING_INTERVAL = 20.0      # secondes entre deux séries de ping
-PING_COUNT = 10           # paquets par cible
+PING_INTERVAL = 30.0      # secondes entre deux séries de ping
+PING_COUNT = 3            # paquets par cible : 3 suffit pour une moyenne,
+                          # et 10 faisait durer chaque cible près de 10 s
 SPEEDTEST_INTERVAL = 1800  # secondes entre deux tests de débit (30 min)
 SPEEDTEST_CMD = None      # ex: ["speedtest.exe", "--format=json"] si tu l'as
 
@@ -449,12 +450,34 @@ _pm_proc = None
 
 
 def presentmon_available() -> str | None:
-    for name in ("PresentMon.exe", "PresentMon-2.3.0-x64.exe", "presentmon.exe"):
-        p = HERE / name
-        if p.exists():
-            return str(p)
-    w = shutil.which("PresentMon.exe") or shutil.which("PresentMon")
-    return w
+    """
+    Trouve PresentMon, quelle que soit sa version.
+
+    Le nom du fichier change a chaque publication (PresentMon-2.6.1-x64.exe,
+    PresentMon.exe, PresentMon-x.y.z.exe...) : on accepte donc tout fichier
+    du dossier qui commence par « presentmon » et finit par « .exe », en
+    preferant le plus recent si plusieurs sont presents.
+    """
+    candidats = []
+    try:
+        for f in sorted(HERE.iterdir()):
+            nom = f.name.lower()
+            if nom.startswith("presentmon") and nom.endswith(".exe"):
+                candidats.append(f)
+    except Exception:
+        pass
+
+    if candidats:
+        # le plus recemment modifie : c'est celui que l'utilisateur vient de poser
+        candidats.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+        return str(candidats[0])
+
+    # repli : sur le PATH
+    for nom in ("PresentMon.exe", "PresentMon", "presentmon.exe"):
+        w = shutil.which(nom)
+        if w:
+            return w
+    return None
 
 
 def start_presentmon():
@@ -469,76 +492,159 @@ def start_presentmon():
               file=sys.stderr)
         return
     try:
+        # Options valides de PresentMon 2.x. « --no_top » n'existe plus :
+        # sa presence faisait echouer le demarrage, d'ou une tuile Jeu vide.
+        # « --stop_existing_session » evite le conflit si une session traine.
         _pm_proc = subprocess.Popen(
             [exe, "--output_stdout", "--stop_existing_session",
-             "--terminate_on_proc_exit", "--no_top"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+             "--no_console_stats"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1,
             creationflags=NOWINDOW,
         )
     except Exception as e:
         print(f"[monitor] PresentMon n'a pas démarré : {e}", file=sys.stderr)
         return
+
+    def surveiller():
+        """Signale la sortie de PresentMon et l'erreur qu'il a ecrite."""
+        err = ""
+        try:
+            err = _pm_proc.stderr.read() or ""
+        except Exception:
+            pass
+        code = _pm_proc.wait()
+        if code != 0 and err.strip():
+            print(f"[monitor] PresentMon s'est arrete (code {code}) : "
+                  f"{err.strip()[:300]}", file=sys.stderr)
+
+    threading.Thread(target=surveiller, daemon=True).start()
     threading.Thread(target=_pm_reader, args=(_pm_proc,), daemon=True).start()
 
 
 def _pm_reader(proc):
-    """Lit la sortie de PresentMon et alimente l'anneau de frames."""
-    header_seen = False
+    """
+    Lit la sortie de PresentMon et alimente l'anneau de frames.
+
+    On se repere sur les NOMS de colonnes donnes par l'en-tete, jamais sur
+    leur position : PresentMon 2.x publie 28 colonnes, et compter depuis la
+    fin renvoyait des « NA ». La duree entre deux images est « MsBetweenPresents ».
+    """
+    idx_temps = None      # colonne « TimeInMs », le temps absolu de l'image
+    idx_intervalle = None # colonne « MsBetweenPresents »
+    colonnes = None
+
     for line in proc.stdout:
         line = line.strip()
         if not line:
             continue
-        if not header_seen:
-            if line.lower().startswith("application"):
-                header_seen = True
+
+        # en-tete : on releve la position de chaque colonne utile
+        if line.lower().startswith("application"):
+            colonnes = [c.strip() for c in line.split(",")]
+            for i, c in enumerate(colonnes):
+                bas = c.lower()
+                if bas == "timeinms":
+                    idx_temps = i
+                elif bas == "msbetweenpresents":
+                    idx_intervalle = i
             continue
+
+        # lignes de commentaire eventuelles
+        if line.startswith("warning") or line.startswith("error"):
+            continue
+        if colonnes is None:
+            continue
+
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) < 10:
+        if len(parts) < 3:
             continue
+
+        app = parts[0]
         try:
-            app = parts[0]
-            ms_between = float(parts[-4])
-            frame_time = float(parts[-3])
+            if idx_intervalle is not None and idx_intervalle < len(parts):
+                intervalle = float(parts[idx_intervalle])
+                temps = None
+                if idx_temps is not None and idx_temps < len(parts):
+                    temps = parts[idx_temps]
+                # deux lignes consecutives d'une meme image : on garde le temps
+                if intervalle <= 0:
+                    continue
+                temps = float(temps) if temps not in (None, "NA", "") else None
+            else:
+                # repli : les anciennes versions mettent l'intervalle en colonne 10
+                intervalle = float(parts[10])
+                temps = float(parts[8]) if parts[8] != "NA" else None
         except (ValueError, IndexError):
             continue
-        if ms_between <= 0:
-            continue
+
         with _lock:
-            _fps_ring.append((app, frame_time))
-        _set(game=app)
+            _fps_ring.append((app, intervalle, temps))
+        if not app.startswith("<"):
+            _set(game=app)
+
+
+# Derniere mesure connue : PresentMon publie ses lignes par rafales, et un
+# jeu qui charge n'affiche presque aucune image. Sans memoire, la tuile se
+# vidait entre deux rafales et pendant les chargements.
+_dernier_fps = {}
 
 
 def fps_snapshot() -> dict:
-    """Calcule FPS instantané, min/max, 1 % et 0.1 % low sur la fenêtre récente."""
+    """
+    Calcule FPS instantane, min/max, 1 % et 0.1 % low sur la fenetre recente.
+
+    L'anneau contient (application, duree entre images en ms, temps absolu).
+    Les percentiles se calculent sur les durees : le 99e centile des durees
+    correspond au 1 % low, le 99,9e au 0,1 % low.
+
+    Si le calcul est impossible (pas encore de jeu, rafale en cours, partie
+    qui charge), on renvoie la derniere mesure connue plutot que rien : la
+    tuile reste remplie au lieu de clignoter.
+    """
+    global _dernier_fps
+
     with _lock:
         data = list(_fps_ring)
     if len(data) < 20:
-        return {}
-    recent = data[-120:]
-    times = sorted(t for _, t in recent)
-    if not times:
-        return {}
-    avg = sum(times) / len(times)
-    if avg <= 0:
-        return {}
-    def pct(p):
-        i = max(0, min(len(times) - 1, int(len(times) * p) - 1))
-        return times[i]
-    return {
-        "fps": round(1000 / avg),
-        "fps_min": round(1000 / times[-1]),
-        "fps_max": round(1000 / times[0]),
-        "fps_low1": round(1000 / pct(0.99)) if pct(0.99) > 0 else None,
-        "fps_low01": round(1000 / pct(0.999)) if pct(0.999) > 0 else None,
-        "frame_time": round(avg, 2),
-        "game": data[-1][0],
+        return dict(_dernier_fps)
+
+    # on ignore les lignes des processus non identifies et de l'explorateur
+    jeu = None
+    for app, _, _ in reversed(data):
+        if not app.startswith("<") and "explorer" not in app.lower():
+            jeu = app
+            break
+    if jeu is None:
+        return dict(_dernier_fps)
+
+    durees = [d for app, d, _ in data if app == jeu and d and d > 0]
+    if len(durees) < 20:
+        return dict(_dernier_fps)
+
+    recent = durees[-240:]
+    tri = sorted(recent)
+    moyenne = sum(recent) / len(recent)
+    if moyenne <= 0:
+        return dict(_dernier_fps)
+
+    def centile(p):
+        k = max(1, min(len(tri), int(round(len(tri) * p))))
+        return tri[k - 1]
+
+    mesure = {
+        "fps": round(1000 / moyenne),
+        "fps_min": round(1000 / tri[-1]),
+        "fps_max": round(1000 / tri[0]),
+        "fps_low1": round(1000 / centile(0.99)),
+        "fps_low01": round(1000 / centile(0.999)),
+        "frame_time": round(moyenne, 2),
+        "game": jeu,
     }
+    _dernier_fps = mesure
+    return dict(mesure)
 
 
-# --------------------------------------------------------------------------- #
-#  Ping
-# --------------------------------------------------------------------------- #
 def ping_target(host: str, count: int = PING_COUNT) -> dict:
     """Ping une cible et retourne moyenne, min, max, gigue et perte."""
     if os.name == "nt":
@@ -548,7 +654,9 @@ def ping_target(host: str, count: int = PING_COUNT) -> dict:
     try:
         # Windows renvoie la sortie de ping dans l'encodage local (cp850/cp1252),
         # pas en UTF-8 : on décode en bytes puis on essaie plusieurs encodages.
-        r = run_quiet(cmd, timeout=count * 1.6 + 8)
+        # Plafond absolu : meme si le systeme traine, le serveur ne doit
+        # jamais rester bloque plus de six secondes sur un ping.
+        r = run_quiet(cmd, timeout=min(6.0, count * 1.2 + 3))
         raw = r.stdout or b""
         out = ""
         for enc in ("utf-8", "cp850", "cp1252", "latin-1"):
@@ -595,7 +703,10 @@ def ping_loop():
                  ping_jitter=r["jitter"], ping_target=host,
                  packet_loss=r["loss"])
         _set(ping_servers=results)
-        time.sleep(PING_INTERVAL)
+        # si toutes les cibles ont echoue, on attend plus longtemps avant de
+        # recommencer : inutile de marteler le reseau
+        rate = all(r.get("ping") is None for r in results) if results else True
+        time.sleep(PING_INTERVAL * (2 if rate else 1))
 
 
 # --------------------------------------------------------------------------- #
