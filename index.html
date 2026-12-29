@@ -86,6 +86,10 @@
            font-size: clamp(10px, .5vw, 13px); overflow: hidden; }
   .strip.on { display: flex; }
   .strip b { color: #fff; font-weight: 600; }
+  /* palier modere : ambre */
+  .strip.tiede { background: #2a2210; border-color: var(--warnc); color: #f0d79a; }
+  /* palier haut : rouge */
+  .strip.grave { background: #2a1414; border-color: var(--badc); color: #ffc0c0; }
   .demo { display: none; align-items: center; gap: 9px; padding: 0 12px; border-radius: 7px;
           background: #241d0e; border: 1px solid #614c1c; color: #f0c674; font-size: clamp(10px, .5vw, 13px); }
   .demo.on { display: flex; }
@@ -741,19 +745,23 @@ function render(s) {
   }
 
   const A = [];
-  if ((s.cpu_temp ?? 0) >= 90) A.push(["CPU", s.cpu_temp + " °C"]);
-  if ((s.cpu_temp ?? 0) >= 80 && (s.cpu_temp ?? 0) < 90) A.push(["CPU chaud", s.cpu_temp + " °C"]);
-  if ((s.gpu_temp ?? 0) >= 85) A.push(["GPU", s.gpu_temp + " °C"]);
-  if ((s.gpu_mem_temp ?? 0) >= 100) A.push(["Mémoire GPU", s.gpu_mem_temp + " °C"]);
-  if ((s.ram_temp ?? 0) >= 70) A.push(["RAM", s.ram_temp + " °C"]);
-  if ((s.cpu_pct ?? 0) >= 95) A.push(["CPU saturé", s.cpu_pct + " %"]);
-  if ((s.ram_pct ?? 0) >= 90) A.push(["RAM saturée", s.ram_pct + " %"]);
-  if (loss > 2) A.push(["Perte de paquets", nf(loss,1) + " %"]);
-  if ((s.ping ?? 0) > 80) A.push(["Latence", s.ping + " ms"]);
+  /* deux paliers distincts : ambre a partir de 80, rouge a partir de 90 */
+  if ((s.cpu_temp ?? 0) >= 90) A.push(["CPU", s.cpu_temp + " °C", "bad"]);
+  if ((s.cpu_temp ?? 0) >= 80 && (s.cpu_temp ?? 0) < 90) A.push(["CPU chaud", s.cpu_temp + " °C", "warn"]);
+  if ((s.gpu_temp ?? 0) >= 85) A.push(["GPU", s.gpu_temp + " °C", "bad"]);
+  if ((s.gpu_mem_temp ?? 0) >= 100) A.push(["Mémoire GPU", s.gpu_mem_temp + " °C", "bad"]);
+  if ((s.ram_temp ?? 0) >= 70) A.push(["RAM", s.ram_temp + " °C", "bad"]);
+  if ((s.cpu_pct ?? 0) >= 95) A.push(["CPU saturé", s.cpu_pct + " %", "warn"]);
+  if ((s.ram_pct ?? 0) >= 90) A.push(["RAM saturée", s.ram_pct + " %", "warn"]);
+  if (loss > 2) A.push(["Perte de paquets", nf(loss,1) + " %", "bad"]);
+  if ((s.ping ?? 0) > 80) A.push(["Latence", s.ping + " ms", "warn"]);
+  /* le bandeau prend la couleur du palier le plus haut atteint :
+     ambre si seul le seuil de 80 est franchi, rouge des 90. */
   const st = $("strip");
   if (st) {
     if (A.length) {
-      st.className = "strip on";
+      const grave = A.some(a => a[2] === "bad");
+      st.className = "strip on " + (grave ? "grave" : "tiede");
       st.innerHTML = A.map(([k, v]) => `<span><b>${k}</b> ${v}</span>`).join('<span style="opacity:.35">|</span>');
     } else st.className = "strip";
   }
