@@ -18,6 +18,23 @@ dossier = fso.GetParentFolderName(WScript.ScriptFullName)
 sh.CurrentDirectory = dossier
 
 ' ------------------------------------------------------------------ '
+'  Elevation : PresentMon a besoin des droits administrateur pour
+'  ouvrir sa session de trace. Sans cela, il echoue et les FPS
+'  restent vides. On relance donc ce script en administrateur une
+'  seule fois, apres accord de l'utilisateur.
+' ------------------------------------------------------------------ '
+If Not estAdmin() Then
+  On Error Resume Next
+  If WScript.Arguments.Named.Exists("eleve") Then
+    ' deja relance : on continue, l'utilisateur a refuse l'elevation
+  Else
+    sh.Run "wscript.exe """ & WScript.ScriptFullName & """ /eleve", 1, False
+    WScript.Quit 0
+  End If
+  On Error GoTo 0
+End If
+
+' ------------------------------------------------------------------ '
 '  Trouver pythonw.exe, quelle que soit l'installation
 ' ------------------------------------------------------------------ '
 pythonw = ""
@@ -92,6 +109,13 @@ Else
   ' on continue quand meme : le moniteur s'ouvrira, capteurs partiels
   WScript.Sleep 200
 End If
+
+' ------------------------------------------------------------------ '
+'  On repart propre : tout pythonw.exe laisse par un lancement
+'  precedent est arrete, pour ne pas empiler plusieurs serveurs
+'  qui se disputeraient le port 8770.
+' ------------------------------------------------------------------ '
+arreterNosServeurs sh, dossier
 
 ' ------------------------------------------------------------------ '
 '  Le serveur, sans fenetre
@@ -179,5 +203,89 @@ Function dejaLance(sh, image)
   Set fso2 = CreateObject("Scripting.FileSystemObject")
   out = sh.Exec("cmd /c tasklist /FI ""IMAGENAME eq " & image & """ /NH").StdOut.ReadAll
   If InStr(LCase(out), LCase(image)) > 0 Then dejaLance = True
+  On Error GoTo 0
+End Function
+
+
+' Vrai si quelque chose ecoute deja sur le port.
+Function portOccupe(hote, port)
+  Dim http, dispo
+  portOccupe = False
+  On Error Resume Next
+  Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+  http.Open "GET", "http://" & hote & ":" & port & "/stats", False
+  http.Send
+  If http.Status = 200 Then portOccupe = True
+  On Error GoTo 0
+End Function
+
+' Combien de pythonw.exe tournent ?
+Function comptePythonw(sh)
+  Dim out, lignes, n, l
+  comptePythonw = 0
+  On Error Resume Next
+  out = sh.Exec("cmd /c tasklist /FI ""IMAGENAME eq pythonw.exe"" /NH").StdOut.ReadAll
+  lignes = Split(out, vbCrLf)
+  n = 0
+  For Each l In lignes
+    If InStr(LCase(l), "pythonw.exe") > 0 Then n = n + 1
+  Next
+  comptePythonw = n
+  On Error GoTo 0
+End Function
+
+
+' Arrete uniquement les pythonw.exe qui font tourner MONITOR.PY ou VIEWER.PY
+' de ce dossier. Les autres scripts Python de la machine ne sont pas touches.
+Function arreterNosServeurs(sh, dossier)
+  Dim out, lignes, l, pid, cmd
+  On Error Resume Next
+  out = sh.Exec("cmd /c wmic process where ""name='pythonw.exe'"" get ProcessId,CommandLine /format:list").StdOut.ReadAll
+  If Len(out) = 0 Then
+    ' repli : PowerShell si wmic n'est pas disponible
+    out = sh.Exec("powershell -NoProfile -Command ""Get-CimInstance Win32_Process -Filter ""Name='pythonw.exe'"" | ForEach-Object { 'C=' + $_.CommandLine + '|P=' + $_.ProcessId }""").StdOut.ReadAll
+  End If
+  lignes = Split(out, vbCrLf)
+  For Each l In lignes
+    cmd = LCase(l)
+    If InStr(cmd, "monitor.py") > 0 Or InStr(cmd, "viewer.py") > 0 Then
+      pid = extraireEntier(l)
+      If pid > 0 Then
+        sh.Run "cmd /c taskkill /F /PID " & pid, 0, True
+      End If
+    End If
+  Next
+  WScript.Sleep 800
+  On Error GoTo 0
+End Function
+
+' Dernier nombre entier trouve dans une chaine (le PID).
+Function extraireEntier(txt)
+  Dim i, c, courant, dernier
+  dernier = ""
+  courant = ""
+  For i = 1 To Len(txt)
+    c = Mid(txt, i, 1)
+    If c >= "0" And c <= "9" Then
+      courant = courant & c
+    Else
+      If Len(courant) > 0 Then dernier = courant
+      courant = ""
+    End If
+  Next
+  If Len(courant) > 0 Then dernier = courant
+  If Len(dernier) > 0 Then extraireEntier = CLng(dernier) Else extraireEntier = 0
+End Function
+
+' Vrai si le script tourne avec les droits d'administrateur.
+Function estAdmin()
+  Dim out
+  estAdmin = False
+  On Error Resume Next
+  out = sh.Exec("cmd /c net session").StdOut.ReadAll
+  If Err.Number = 0 Then  ' « net session » echoue sans droits
+    If Len(out) >= 0 Then estAdmin = True
+  End If
+  Err.Clear
   On Error GoTo 0
 End Function
